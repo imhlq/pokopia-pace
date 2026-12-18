@@ -1,6 +1,22 @@
 /* Native ABI tests: load the shipped DLL, emulate only Modtopia's host calls. */
+#include <stdint.h>
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+typedef HMODULE ModLib;
+static ModLib open_mod(const char *path) { return LoadLibraryA(path); }
+static void *find_symbol(ModLib lib, const char *name) {
+    return (void *)(uintptr_t)GetProcAddress(lib, name);
+}
+static void close_mod(ModLib lib) { FreeLibrary(lib); }
+#else
+#define _POSIX_C_SOURCE 200809L
+#include <dlfcn.h>
+typedef void *ModLib;
+static ModLib open_mod(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
+static void *find_symbol(ModLib lib, const char *name) { return dlsym(lib, name); }
+static void close_mod(ModLib lib) { dlclose(lib); }
+#endif
 #include <modtopia/modtopia.h>
 #include <math.h>
 #include <stdio.h>
@@ -751,12 +767,17 @@ static void test_magnet_rise(void) {
 int main(int argc, char **argv) {
     if (argc != 3) { fprintf(stderr, "Usage: test_host path/to/mod.dll game-version\n"); return 2; }
     game_3 = !strcmp(argv[2], "3.0.0");
-    HMODULE dll = LoadLibraryA(argv[1]);
-    CHECK(dll != NULL, "DLL loads");
-    const uint32_t *api = (const uint32_t *)(uintptr_t)GetProcAddress(dll, "modtopia_api_version");
-    CHECK(api != NULL && *api == MT_API_VERSION, "DLL SDK version matches host");
-    MtModInitFn init = (MtModInitFn)(uintptr_t)GetProcAddress(dll, "mod_init");
-    CHECK(init != NULL, "DLL exports mod_init");
+    ModLib dll = open_mod(argv[1]);
+#ifndef _WIN32
+    if (!dll) fprintf(stderr, "dlopen failed: %s\n", dlerror());
+#endif
+    CHECK(dll != NULL, "library loads");
+    const uint32_t *api = (const uint32_t *)find_symbol(dll, "modtopia_api_version");
+    CHECK(api != NULL && *api == MT_API_VERSION, "library SDK version matches host");
+    void *init_sym = find_symbol(dll, "mod_init");
+    CHECK(init_sym != NULL, "library exports mod_init");
+    MtModInitFn init = NULL;
+    memcpy(&init, &init_sym, sizeof init);
     MtHost host = {0};
     host.size = sizeof host; host.api_version = MT_API_VERSION;
     host.host_name = "Native ABI test"; host.game_version = argv[2];
@@ -777,6 +798,6 @@ int main(int argc, char **argv) {
     test_food_buff();
     test_magnet_rise();
     printf("PASS: %u checks using actual DLL\n", checks);
-    FreeLibrary(dll);
+    close_mod(dll);
     return 0;
 }
